@@ -8,7 +8,7 @@ streamlit run app.py
 ```
 
 ## Project Structure
-- `app.py` — Streamlit UI & file processing workflow (preserves exact FastAPI validation, temp handling, and UI)
-- `engine.py` — Unchanged TDLINX red matching, R1–R6 orange rules, ownership mapping, and Summary sheet generator
-- `static/style.css` — Exact UI theme and layout styles
-- `.streamlit/config.toml` — Streamlit theme configuration
+- `app.py` — Streamlit UI & file processing workflow (`version:1.2`)
+- `engine.py` — TDLINX matching (`R1`–`R13`), multi-tenant `R5_MULTI_TENANT_SAME_LOCATION` tag, `DUP` row exclusion, PO Box & ZIP-5 safeguards, deduplicated owner rows, and `Summary` sheet generator (`TRADE_TYPE`, `TRADE_CHANNEL`, `SUB_CHANNEL`)
+- `style.css` & `static/style.css` — UI theme and layout styles
+- `requirements.txt` — Python dependencies
