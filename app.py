@@ -1,6 +1,7 @@
 from datetime import datetime
 from pathlib import Path
 import shutil
+import time
 import uuid
 import streamlit as st
 from engine import process_workbook
@@ -19,6 +20,14 @@ def safe_unlink(path: Path) -> None:
 def build_output_filename() -> str:
     today_str = datetime.now().strftime("%Y-%m-%d")
     return f"dupe_output_{today_str}.xlsx"
+
+
+def format_elapsed(seconds: float) -> str:
+    total = max(0, int(round(seconds)))
+    mins, secs = divmod(total, 60)
+    if mins > 0:
+        return f"{mins}m {secs}s"
+    return f"{secs}s"
 
 
 st.set_page_config(
@@ -155,10 +164,11 @@ st.markdown(
     }}
     .metrics-strip {{
         display: flex;
+        flex-wrap: wrap;
         justify-content: space-around;
-        gap: 8px;
+        gap: 12px;
         margin: 8px 0 12px;
-        padding: 10px;
+        padding: 10px 14px;
         border-radius: 12px;
         background: #eef4ff;
         border: 1px solid #cfe0ff;
@@ -208,7 +218,7 @@ with col_left:
         """
         <div class="copy" style="padding-top: 28px;">
             <span class="eyebrow">QUALITY ANALYSIS</span>
-            <h2>Upload. Validate. Match.<br><strong>Download with confidence.</strong></h2>
+            <h2>Upload. Validate. <strong>Match.</strong></h2>
         </div>
         """,
         unsafe_allow_html=True,
@@ -220,25 +230,25 @@ with col_right:
         <div class="card-header">
             <div class="shield">✓</div>
             <h3>Upload your workbooks</h3>
-            <p class="muted">Select Matches To Review and Dupe Browser (.xlsx)</p>
+            <p class="muted">All file types supported • No upload size limit</p>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    st.markdown('<div class="slot-label">1. Matches To Review (.xlsx)</div>', unsafe_allow_html=True)
+    st.markdown('<div class="slot-label">1. Matches To Review</div>', unsafe_allow_html=True)
     matches_file = st.file_uploader(
-        "Upload Matches To Review workbook",
-        type=["xlsx"],
+        "Upload Matches To Review file",
+        type=None,
         accept_multiple_files=False,
         label_visibility="collapsed",
         key="matches_uploader",
     )
 
-    st.markdown('<div class="slot-label">2. Dupe Browser (.xlsx)</div>', unsafe_allow_html=True)
+    st.markdown('<div class="slot-label">2. Dupe Browser</div>', unsafe_allow_html=True)
     browser_file = st.file_uploader(
-        "Upload Dupe Browser workbook",
-        type=["xlsx"],
+        "Upload Dupe Browser file",
+        type=None,
         accept_multiple_files=False,
         label_visibility="collapsed",
         key="browser_uploader",
@@ -255,23 +265,19 @@ with col_right:
         st.session_state.pop("result_info", None)
         st.session_state.pop("error_text", None)
 
-    valid_matches = bool(matches_file is not None and matches_file.name.lower().endswith(".xlsx"))
-    valid_browser = bool(browser_file is not None and browser_file.name.lower().endswith(".xlsx"))
-    ready_to_run = valid_matches and valid_browser
+    ready_to_run = (matches_file is not None) and (browser_file is not None)
 
-    if (matches_file is not None and not valid_matches) or (browser_file is not None and not valid_browser):
-        st.markdown('<div class="status-box" style="color:#c62828;">Both inputs must be .xlsx workbooks.</div>', unsafe_allow_html=True)
-    elif ready_to_run:
+    if ready_to_run:
         st.markdown(
             f'<div class="status-box">Ready: {matches_file.name} + {browser_file.name}</div>',
             unsafe_allow_html=True,
         )
-    elif valid_matches:
+    elif matches_file is not None:
         st.markdown('<div class="status-box">Matches To Review selected. Upload Dupe Browser to continue.</div>', unsafe_allow_html=True)
-    elif valid_browser:
+    elif browser_file is not None:
         st.markdown('<div class="status-box">Dupe Browser selected. Upload Matches To Review to continue.</div>', unsafe_allow_html=True)
     else:
-        st.markdown('<div class="status-box">Upload both workbooks or drag and drop here</div>', unsafe_allow_html=True)
+        st.markdown('<div class="status-box">Upload any files or drag and drop here</div>', unsafe_allow_html=True)
 
     run_btn = st.button("Execute analysis", disabled=not ready_to_run)
 
@@ -282,8 +288,10 @@ with col_right:
         outputs.mkdir(exist_ok=True)
         token = uuid.uuid4().hex
         dl_name = build_output_filename()
-        m_path = uploads / f"{token}_matches.xlsx"
-        b_path = uploads / f"{token}_browser.xlsx"
+        m_ext = Path(matches_file.name).suffix or ".xlsx"
+        b_ext = Path(browser_file.name).suffix or ".xlsx"
+        m_path = uploads / f"{token}_matches{m_ext}"
+        b_path = uploads / f"{token}_browser{b_ext}"
         out_path = outputs / f"{token}_{dl_name}"
 
         with m_path.open("wb") as f:
@@ -292,17 +300,19 @@ with col_right:
             shutil.copyfileobj(browser_file, f)
 
         try:
+            start_ts = time.perf_counter()
             with st.spinner("Running analysis..."):
                 result = process_workbook(m_path, b_path, out_path)
+            elapsed_sec = time.perf_counter() - start_ts
             safe_unlink(m_path)
             safe_unlink(b_path)
             st.session_state["output_bytes"] = out_path.read_bytes()
             st.session_state["output_filename"] = dl_name
             safe_unlink(out_path)
             st.session_state["result_info"] = {
-                "red_rows": result.red_rows,
-                "orange_rows": result.orange_rows,
-                "pair_groups": result.pair_groups,
+                "tdlinx_match": result.tdlinx_rows,
+                "duplicate_match": result.duplicate_rows,
+                "processing_time": format_elapsed(elapsed_sec),
             }
             st.session_state["error_text"] = None
         except Exception as e:
@@ -323,13 +333,13 @@ with col_right:
     if st.session_state.get("output_bytes") and st.session_state.get("result_info"):
         info = st.session_state["result_info"]
         dl_name = st.session_state.get("output_filename") or build_output_filename()
+        proc_time_label = info.get("processing_time") or "0s"
         st.markdown(
             f"""
-            <div class="status-box" style="color:#078a2a;">Analysis complete. Ready to download.</div>
+            <div class="status-box" style="color:#078a2a;">Analysis complete in {proc_time_label}. Ready to download.</div>
             <div class="metrics-strip">
-                <span>Red Rows: <b>{info["red_rows"]}</b></span>
-                <span>Orange Rows: <b>{info["orange_rows"]}</b></span>
-                <span>Pair Groups: <b>{info["pair_groups"]}</b></span>
+                <span>TDLINX Match: <b>{info["tdlinx_match"]}</b></span>
+                <span>Duplicate Match: <b>{info["duplicate_match"]}</b></span>
             </div>
             """,
             unsafe_allow_html=True,
@@ -342,5 +352,4 @@ with col_right:
         )
 
 # Small version label at bottom of UI
-# Small version label at bottom of UI
-st.markdown('<div class="version-footer">version:1.2</div>', unsafe_allow_html=True)
+st.markdown('<div class="version-footer">version:1.3</div>', unsafe_allow_html=True)
