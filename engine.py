@@ -27,6 +27,14 @@ PLACEHOLDER_STORE_NUMS = frozenset({
     '', '0', '00', '000', '0000', 'NA', 'N A', 'NONE', 'NULL', 'TBD', 'UNKNOWN', 'UNK'
 })
 
+GENERIC_NAME_TOKENS = frozenset({
+    'THE', 'AND', 'OF', 'AT', 'IN', 'STORE', 'SHOP', 'SHOPS', 'MARKET',
+    'MARKETS', 'FOOD', 'FOODS', 'BAR', 'GRILL', 'CAFE', 'COFFEE', 'EXPRESS',
+    'MART', 'CENTER', 'CENTRE', 'PLAZA', 'MALL', 'INC', 'LLC', 'CO', 'COMPANY',
+    'LIQUOR', 'LIQUORS', 'WINE', 'WINES', 'BEER', 'GAS', 'STATION', 'FUEL',
+    'DELI', 'BAKERY', 'PIZZA', 'RESTAURANT', 'HOUSE', 'CLUB', 'LOUNGE', 'DINER'
+})
+
 
 @dataclass
 class Result:
@@ -181,6 +189,26 @@ def addr_parts_str(s: str) -> tuple[int | None, str]:
 
 def addr_parts(v) -> tuple[int | None, str]:
     return addr_parts_str(raw(v))
+
+
+def _name_similarity(a: str, b: str) -> float:
+    if not a or not b:
+        return 0.0
+    if a == b:
+        return 1.0
+    ta = set(a.split())
+    tb = set(b.split())
+    jacc = (len(ta & tb) / len(ta | tb)) if (ta and tb) else 0.0
+
+    def bigrams(s: str) -> set[str]:
+        s_clean = s.replace(' ', '')
+        if len(s_clean) < 2:
+            return {s_clean} if s_clean else set()
+        return {s_clean[i:i+2] for i in range(len(s_clean) - 1)}
+
+    ba, bb = bigrams(a), bigrams(b)
+    dice = (2.0 * len(ba & bb) / (len(ba) + len(bb))) if (ba and bb) else 0.0
+    return max(jacc, dice)
 
 
 def hmap_from_row(header_row: tuple | list) -> dict[str, int]:
@@ -406,6 +434,7 @@ def _run_core(ref_title: str | None, ref_rows: list[list], browser_rows: list[li
             'city': norm_str(cell_raw(cityc)),
             'state': norm_str(cell_raw(statec)),
             'zip': zip5_str(cell_raw(zipc)),
+            'zip3': zip5_str(cell_raw(zipc))[:3] if len(zip5_str(cell_raw(zipc))) >= 3 else '',
             'po_box': is_po_box_str(addr_raw),
             'house': house_num,
             'street': street_rest,
@@ -436,6 +465,14 @@ def _run_core(ref_title: str | None, ref_rows: list[list], browser_rows: list[li
     idx_num_city_state: dict[tuple[str, str, str], list[int]] = defaultdict(list)
     idx_sorted_name_zip: dict[tuple[str, str], list[int]] = defaultdict(list)
     idx_sorted_name_addr: dict[tuple[str, str], list[int]] = defaultdict(list)
+    idx_name_state_house: dict[tuple[str, str, int], list[int]] = defaultdict(list)
+    idx_name_zip: dict[tuple[str, str], list[int]] = defaultdict(list)
+    idx_zip: dict[str, list[int]] = defaultdict(list)
+    idx_name_zip3: dict[tuple[str, str], list[int]] = defaultdict(list)
+    idx_place_state_name: dict[tuple[str, str, str], list[int]] = defaultdict(list)
+    idx_compact_state_house: dict[tuple[str, str, int], list[int]] = defaultdict(list)
+    idx_base_addr_only: dict[str, list[int]] = defaultdict(list)
+    idx_name_state: dict[tuple[str, str], list[int]] = defaultdict(list)
 
     for r_idx, v in data.items():
         if r_idx in excluded_dup_rows:
@@ -464,6 +501,22 @@ def _run_core(ref_title: str | None, ref_rows: list[list], browser_rows: list[li
             idx_sorted_name_zip[(v['sorted_name'], v['zip'])].append(r_idx)
         if v['sorted_name'] and v['addr']:
             idx_sorted_name_addr[(v['sorted_name'], v['addr'])].append(r_idx)
+        if v['name'] and v['state'] and v['house'] is not None:
+            idx_name_state_house[(v['name'], v['state'], v['house'])].append(r_idx)
+        if v['name'] and v['zip']:
+            idx_name_zip[(v['name'], v['zip'])].append(r_idx)
+        if v['zip'] and (v['name_tokens'] or v['compact_name']):
+            idx_zip[v['zip']].append(r_idx)
+        if v['name'] and v['zip3']:
+            idx_name_zip3[(v['name'], v['zip3'])].append(r_idx)
+        if v['place'] and v['state'] and v['name']:
+            idx_place_state_name[(v['place'], v['state'], v['name'])].append(r_idx)
+        if v['compact_name'] and v['state'] and v['house'] is not None:
+            idx_compact_state_house[(v['compact_name'], v['state'], v['house'])].append(r_idx)
+        if v['base_addr']:
+            idx_base_addr_only[v['base_addr']].append(r_idx)
+        if v['name'] and v['state']:
+            idx_name_state[(v['name'], v['state'])].append(r_idx)
 
     pair_records: list[tuple[int, int, list[str]]] = []
     dupe_matches: dict[int, dict[str, set]] = defaultdict(lambda: {'rules': set(), 'parents': set()})
@@ -502,6 +555,28 @@ def _run_core(ref_title: str | None, ref_rows: list[list], browser_rows: list[li
             candidates.update(idx_sorted_name_zip.get((p['sorted_name'], p['zip']), ()))
         if p['sorted_name'] and p['addr']:
             candidates.update(idx_sorted_name_addr.get((p['sorted_name'], p['addr']), ()))
+        if p['name'] and p['state'] and p['house'] is not None:
+            for h_delta in (-2, -1, 0, 1, 2):
+                candidates.update(
+                    idx_name_state_house.get((p['name'], p['state'], p['house'] + h_delta), ())
+                )
+        if p['name'] and p['zip']:
+            candidates.update(idx_name_zip.get((p['name'], p['zip']), ()))
+        if p['zip'] and (p['name_tokens'] or p['compact_name']):
+            candidates.update(idx_zip.get(p['zip'], ()))
+        if p['name'] and p['zip3']:
+            candidates.update(idx_name_zip3.get((p['name'], p['zip3']), ()))
+        if p['place'] and p['state'] and p['name']:
+            candidates.update(idx_place_state_name.get((p['place'], p['state'], p['name']), ()))
+        if p['compact_name'] and p['state'] and p['house'] is not None:
+            for h_delta in (-2, -1, 0, 1, 2):
+                candidates.update(
+                    idx_compact_state_house.get((p['compact_name'], p['state'], p['house'] + h_delta), ())
+                )
+        if p['base_addr']:
+            candidates.update(idx_base_addr_only.get(p['base_addr'], ()))
+        if p['name'] and p['state']:
+            candidates.update(idx_name_state.get((p['name'], p['state']), ()))
 
         for r_idx in sorted(candidates):
             if r_idx == pr or (ref_rows and r_idx in parent_set) or r_idx in excluded_dup_rows:
@@ -634,13 +709,135 @@ def _run_core(ref_title: str | None, ref_rows: list[list], browser_rows: list[li
             ):
                 rules.append('R12_SORTED_NAME_ADDR_OR_ZIP')
 
-            # R13: Strip-suite base street + postal code + shared brand/name tokens or compact name overlap
             if (
                 name_overlap_ok
                 and p['base_addr'] and p['base_addr'] == d['base_addr']
                 and p['zip'] and p['zip'] == d['zip']
             ):
                 rules.append('R13_BASE_ADDR_ZIP_NAME_OVERLAP')
+
+            street_match_or_prefix = bool(
+                p['street'] and d['street'] and (
+                    p['street'] == d['street']
+                    or p['street'].startswith(d['street'])
+                    or d['street'].startswith(p['street'])
+                )
+            )
+            if (
+                p['name'] and p['name'] == d['name']
+                and p['state'] and p['state'] == d['state']
+                and p['house'] is not None and d['house'] is not None
+                and abs(p['house'] - d['house']) <= 2
+                and street_match_or_prefix
+                and not (p['po_box'] and d['po_box'])
+            ):
+                rules.append('R14_SAME_NAME_STATE_STREET')
+
+            if p['name'] and p['zip'] and p['name'] == d['name'] and p['zip'] == d['zip']:
+                rules.append('R15_STORE_NAME_AND_POSTAL')
+
+            distinctive_shared = (p['name_tokens'] - GENERIC_NAME_TOKENS) & (d['name_tokens'] - GENERIC_NAME_TOKENS)
+            substr_match = bool(
+                (p['name'] and d['name'] and len(p['name']) >= 5 and p['name'] in d['name'])
+                or (p['name'] and d['name'] and len(d['name']) >= 5 and d['name'] in p['name'])
+            )
+            partial_name_match = bool(
+                p['name'] and d['name'] and p['name'] != d['name']
+                and (
+                    bool(distinctive_shared)
+                    or compact_overlap
+                    or substr_match
+                )
+            )
+            if partial_name_match and p['zip'] and p['zip'] == d['zip']:
+                rules.append('R16_PARTIAL_NAME_AND_POSTAL')
+
+            partial_zip_match = bool(
+                p['zip'] and d['zip'] and p['zip'] != d['zip']
+                and (
+                    (p['zip3'] and p['zip3'] == d['zip3'])
+                    or (
+                        len(p['zip']) == len(d['zip']) == 5
+                        and sum(a != b for a, b in zip(p['zip'], d['zip'])) == 1
+                    )
+                )
+            )
+            if p['name'] and p['name'] == d['name'] and partial_zip_match:
+                rules.append('R17_STORE_NAME_AND_PARTIAL_POSTAL')
+
+            if (
+                partial_name_match
+                and partial_zip_match
+                and (
+                    (p['state'] and d['state'] and p['state'] == d['state'])
+                    or (
+                        p['house'] is not None and d['house'] is not None
+                        and abs(p['house'] - d['house']) <= 2
+                        and street_match_or_prefix
+                    )
+                )
+            ):
+                rules.append('R18_PARTIAL_NAME_AND_PARTIAL_POSTAL_SAME_STREET')
+
+            if (
+                p['num'] and d['num'] and p['num'] == d['num']
+                and partial_zip_match
+                and same_state
+            ):
+                rules.append('R19_STORE_NUM_AND_PARTIAL_POSTAL')
+
+            if (
+                p['name'] and d['name'] and p['name'] == d['name']
+                and p['place'] and d['place'] and p['place'] == d['place']
+                and p['state'] and d['state'] and p['state'] == d['state']
+            ):
+                rules.append('R20_STORE_NAME_AND_PLACE_NAME')
+
+            if (
+                p['compact_name'] and d['compact_name'] and p['compact_name'] == d['compact_name']
+                and p['state'] and d['state'] and p['state'] == d['state']
+                and p['house'] is not None and d['house'] is not None
+                and abs(p['house'] - d['house']) <= 2
+                and street_match_or_prefix
+                and not (p['po_box'] and d['po_box'])
+            ):
+                rules.append('R21_COMPACT_NAME_AND_PARTIAL_ADDR_STATE')
+
+            if (
+                p['name'] and d['name'] and p['name'] != d['name']
+                and p['base_addr'] and d['base_addr'] and p['base_addr'] == d['base_addr']
+                and p['zip'] and d['zip'] and p['zip'] == d['zip']
+                and not (p['po_box'] and d['po_box'])
+                and _name_similarity(p['name'], d['name']) >= 0.72
+            ):
+                rules.append('R22_FUZZY_NAME_SAME_BASE_ADDR_ZIP')
+
+            if p['name'] and p['state'] and p['name'] == d['name'] and p['state'] == d['state']:
+                rules.append('R23_STORE_NAME_AND_STATE')
+
+            if partial_name_match and p['state'] and d['state'] and p['state'] == d['state']:
+                rules.append('R24_PARTIAL_NAME_AND_STATE')
+
+            # R25: Same/compact/partial store name + same state + street/house signal (even across different city/ZIP)
+            same_or_partial_name = bool(
+                (p['name'] and d['name'] and p['name'] == d['name'])
+                or (p['compact_name'] and d['compact_name'] and p['compact_name'] == d['compact_name'])
+                or partial_name_match
+            )
+            addr_signal_same_state = bool(
+                p['state'] and d['state'] and p['state'] == d['state']
+                and not (p['po_box'] and d['po_box'])
+                and (
+                    (p['base_addr'] and d['base_addr'] and p['base_addr'] == d['base_addr'])
+                    or (
+                        p['house'] is not None and d['house'] is not None
+                        and abs(p['house'] - d['house']) <= 2
+                        and street_match_or_prefix
+                    )
+                )
+            )
+            if same_or_partial_name and addr_signal_same_state:
+                rules.append('R25_SAME_STATE_NAME_AND_STREET_SIGNAL')
 
             if rules:
                 dedup_rules = sorted(set(rules))
@@ -804,7 +1001,7 @@ def process_workbook(matches_or_input_file, browser_or_output_file, output_file=
                 h = hmap_from_row(hdr)
                 if find_col(h, 'TDLINX_CODE', 'TDLinx Store Code') and find_col(h, 'USER_ID') and find_col(h, 'PROFILE_NAME'):
                     ref_ws = ws
-                if find_col(h, 'TDLinx Store Code', 'TDLINX_CODE') and find_col(h, 'Store Name') and find_col(h, 'Street Address'):
+                if find_col(h, 'TDLINX_CODE', 'TDLINX_CODE') and find_col(h, 'Store Name') and find_col(h, 'Street Address'):
                     ana_ws = ws
             if ana_ws is None and len(wb.worksheets) == 1:
                 ana_ws = wb.worksheets[0]
