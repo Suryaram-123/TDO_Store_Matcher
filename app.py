@@ -352,4 +352,4 @@ with col_right:
         )
 
 # Small version label at bottom of UI
-st.markdown('<div class="version-footer">version:1.4.2</div>', unsafe_allow_html=True)
+st.markdown('<div class="version-footer">version:1.4.3</div>', unsafe_allow_html=True)
