@@ -181,7 +181,7 @@ st.markdown(
     }}
     .version-footer {{
         position: fixed;
-        right: 16px;
+        left: 16px;
         bottom: 8px;
         font-size: 11px;
         line-height: 1.2;
@@ -352,4 +352,4 @@ with col_right:
         )
 
 # Small version label at bottom of UI
-st.markdown('<div class="version-footer">version:1.3</div>', unsafe_allow_html=True)
+st.markdown('<div class="version-footer">version:1.4</div>', unsafe_allow_html=True)
